@@ -1,46 +1,49 @@
 // 🚀 Jenkinsfile - Pipeline de CI/CD para aplicación ecommerce
-// 📦 Este pipeline automatiza el proceso de construcción, pruebas y despliegue
+// 📦 Pipeline automatizado para Jasson Andy Laureano Tenazoa
 
 pipeline {
     agent any
 
-    // 🛠️ Configuración de herramientas necesarias
+    // 🛠️ Configuración de herramientas
     tools {
         maven 'MAVEN_HOME'
     }
 
     // 🔧 Definición de variables globales
     environment {
+        // Nombre del proyecto en Docker
         DOCKER_PROJECT_NAME = 'ecomapp'
         APP_CONTAINER_NAME = 'product_app'
         DB_CONTAINER_NAME = 'mysql-ecommerce-prod'
+        
+        // Configuración de Base de Datos
         DB_NAME = 'ecommerce_lp2_prod'
         DB_USER = 'root'
         DB_PASSWORD = 'admin123'
-        REPO_URL = 'https://github.com/JassonTen/ecommereerer.git'
+        
+        // URL del Repositorio (Asegúrate de que el nombre en GitHub sea exacto)
+        REPO_URL = 'https://github.com/JassonTen/ecommerce.git'
     }
 
     stages {
-        // 📥 Etapa 1: Clonación del repositorio y verificación
+        // 📥 Etapa 1: Clonación del repositorio
         stage('Clone') {
             steps {
                 timeout(time: 10, unit: 'MINUTES') {
                     echo '🔄 === INICIO: CLONACIÓN DEL REPOSITORIO ==='
                     cleanWs()
-                    git branch: 'master', url: "${REPO_URL}"
+                    // Se usa 'main' porque es el estándar actual de GitHub
+                    git branch: 'main', url: "${REPO_URL}"
 
                     echo '📋 === VERIFICACIÓN DE ARCHIVOS SQL ==='
-                    sh 'ls -la sql/'
-                    sh '''
-                        if [ -f "sql/init.sql" ]; then
+                    script {
+                        if (fileExists('sql/init.sql')) {
                             echo "✅ Archivo init.sql encontrado correctamente"
-                            echo "📄 Contenido inicial del archivo:"
-                            head -n 5 sql/init.sql
-                        else
-                            echo "❌ ERROR: Archivo init.sql no encontrado"
-                            exit 1
-                        fi
-                    '''
+                            sh "head -n 5 sql/init.sql"
+                        } else {
+                            error "❌ ERROR: Archivo sql/init.sql no encontrado. Verifica tu estructura de carpetas."
+                        }
+                    }
                     echo '✅ === FIN: CLONACIÓN Y VERIFICACIÓN COMPLETADA ==='
                 }
             }
@@ -51,7 +54,8 @@ pipeline {
             steps {
                 timeout(time: 10, unit: 'MINUTES') {
                     echo '🔨 === INICIO: CONSTRUCCIÓN DEL PROYECTO ==='
-                    sh 'mvn -DskipTests clean package'
+                    // Limpia y empaqueta el JAR omitiendo tests para acelerar el build inicial
+                    sh 'mvn clean package -DskipTests'
                     echo '✅ === FIN: CONSTRUCCIÓN COMPLETADA ==='
                 }
             }
@@ -62,7 +66,7 @@ pipeline {
             steps {
                 timeout(time: 10, unit: 'MINUTES') {
                     echo '🧪 === INICIO: EJECUCIÓN DE PRUEBAS ==='
-                    sh 'mvn test -DskipTests'
+                    sh 'mvn test'
                     echo '✅ === FIN: PRUEBAS COMPLETADAS ==='
                 }
             }
@@ -72,58 +76,62 @@ pipeline {
         stage('Sonar Analysis') {
             steps {
                 timeout(time: 10, unit: 'MINUTES') {
-                    echo '📊 === INICIO: ANÁLISIS DE CALIDAD ==='
+                    echo '📊 === INICIO: ANÁLISIS DE CALIDAD EN SONARQUBE ==='
+                    // 'sonarqube' debe ser el nombre configurado en Administrar Jenkins -> System
                     withSonarQubeEnv('sonarqube') {
-                        sh 'mvn org.sonarsource.scanner.maven:sonar-maven-plugin:3.9.0.2155:sonar -Pcoverage'
+                        sh """
+                            mvn org.sonarsource.scanner.maven:sonar-maven-plugin:3.9.0.2155:sonar \
+                            -Dsonar.projectKey=${DOCKER_PROJECT_NAME} \
+                            -Dsonar.projectName=${DOCKER_PROJECT_NAME} \
+                            -Dsonar.coverage.jacoco.xmlReportPaths=target/site/jacoco/jacoco.xml
+                        """
                     }
                     echo '✅ === FIN: ANÁLISIS DE CALIDAD COMPLETADO ==='
                 }
             }
         }
 
-        // 🎯 Etapa 5: Verificación de calidad
+        // 🎯 Etapa 5: Verificación de Quality Gate
         stage('Quality Gate') {
             steps {
-                timeout(time: 10, unit: 'MINUTES') {
-                    echo '🎯 === VERIFICACIÓN DE ESTÁNDARES DE CALIDAD ==='
+                timeout(time: 5, unit: 'MINUTES') {
+                    echo '🎯 === ESPERANDO RESULTADO DE CALIDAD ==='
+                    // Jenkins esperará el webhook de SonarQube configurado previamente
                     waitForQualityGate abortPipeline: true
-                    echo '✅ === FIN: VERIFICACIÓN DE CALIDAD COMPLETADA ==='
+                    echo '✅ === FIN: QUALITY GATE APROBADO ==='
                 }
             }
         }
 
-        // 🚀 Etapa 6: Despliegue de la aplicación
+        // 🚀 Etapa 6: Despliegue con Docker Compose
         stage('Deploy Application') {
             steps {
-                echo '🚀 === INICIO: PROCESO DE DESPLIEGUE ==='
+                echo '🚀 === INICIO: PROCESO DE DESPLIEGUE CON DOCKER ==='
+                // Entramos a la carpeta 'docker' donde debe estar el docker-compose.yml
                 dir('docker') {
                     script {
-                        // 🧹 Limpieza de despliegue anterior
                         echo '1️⃣ Limpiando despliegue anterior...'
                         try {
                             sh "docker-compose -p ${DOCKER_PROJECT_NAME} down -v --remove-orphans"
                         } catch (Exception e) {
-                            echo "⚠️ Advertencia: ${e.getMessage()}"
+                            echo "⚠️ No había contenedores previos para limpiar."
                         }
 
-                        // 🏗️ Construcción y levantamiento de servicios
                         echo '2️⃣ Construyendo y levantando servicios...'
                         sh "docker-compose -p ${DOCKER_PROJECT_NAME} up -d --build"
 
-                        // 💾 Inicialización de la base de datos
-                        echo '3️⃣ Inicializando base de datos...'
+                        echo '3️⃣ Esperando a que la base de datos esté lista...'
                         sleep(30)
+
+                        echo '4️⃣ Inicializando base de datos con init.sql...'
                         sh "docker exec -i ${DB_CONTAINER_NAME} mysql -u${DB_USER} -p${DB_PASSWORD} ${DB_NAME} < ../sql/init.sql"
 
-                        // 🔍 Verificación de la base de datos
-                        echo '4️⃣ Verificando estructura de la base de datos...'
+                        echo '5️⃣ Verificando tablas creadas...'
                         sh "docker exec ${DB_CONTAINER_NAME} mysql -u${DB_USER} -p${DB_PASSWORD} -e 'USE ${DB_NAME}; SHOW TABLES;'"
 
-                        // ⏳ Espera y verificación de la aplicación
-                        echo '5️⃣ Esperando inicio de la aplicación...'
-                        sleep(30)
-                        echo '6️⃣ Mostrando logs de la aplicación:'
-                        sh "docker logs --tail 200 ${APP_CONTAINER_NAME}"
+                        echo '6️⃣ Mostrando logs de inicio de la aplicación:'
+                        sleep(15)
+                        sh "docker logs --tail 100 ${APP_CONTAINER_NAME}"
                     }
                 }
                 echo '✅ === FIN: DESPLIEGUE COMPLETADO ==='
@@ -131,16 +139,16 @@ pipeline {
         }
     }
 
-    // 📝 Acciones post-ejecución
+    // 📝 Notificaciones finales
     post {
         always {
             echo '🏁 === FINALIZACIÓN DEL PIPELINE ==='
         }
         success {
-            echo '🎉 ✓ Pipeline completado exitosamente'
+            echo '🎉 ✓ ¡Éxito! Aplicación desplegada correctamente.'
         }
         failure {
-            echo '💥 ✗ Pipeline falló'
+            echo '💥 ✗ El pipeline falló. Revisa los logs de la etapa afectada.'
         }
     }
 }
